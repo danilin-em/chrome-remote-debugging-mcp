@@ -199,11 +199,10 @@ that complete URL as `CDP_URL` in the MCP configuration. For example:
 }
 ```
 
-Copy the full path and query string from the provider. Use `ping` to check connectivity
-and `list_tabs` to find the tab you prepared before attaching. A direct WebSocket
-connection uses the browser that is already running. You manage its lifecycle through
-the provider. For example, see how to
-[create a CDP link for a saved virtual browser](https://cloudbrowser.tv/virtual-browser#virtual-browser-automation).
+Copy the full browser-level URL, including its path and query string. Use `ping` to
+check connectivity and `list_tabs` to find a tab that was already open. A direct
+WebSocket connection uses the running browser. Start, pause, or resume that browser
+where it is hosted.
 
 Keep the live endpoint in private configuration. Direct WebSocket URLs are hidden from
 `ping` and connection errors. Use an HTTP origin for `CDP_URL` if you use `SSH_PROXY_TO`.
