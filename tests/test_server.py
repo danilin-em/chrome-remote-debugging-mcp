@@ -69,6 +69,33 @@ def test_ping_connected(monkeypatch):
     assert out["protocol"] == "1.3"
 
 
+def test_ping_does_not_expose_configured_websocket(monkeypatch):
+    monkeypatch.setattr(server, "CDP_URL", "wss://browser.example.test/private-path?token=fixture")
+    _stub(monkeypatch, targets=[], version={"product": "Chrome/158.0", "protocolVersion": "1.3"})
+
+    result = asyncio.run(_fn(server.ping)())
+    assert result["connected"] is True
+    assert result["cdp_url"] == "configured browser WebSocket"
+    assert "fixture" not in str(result)
+
+
+def test_ping_does_not_return_websocket_handshake_secrets(monkeypatch):
+    endpoint = "wss://browser.example.test/private-path?token=fixture"
+    monkeypatch.setattr(server, "CDP_URL", endpoint)
+
+    async def failed_handshake(url, **_options):
+        assert url == endpoint
+        raise ValueError(f"invalid address: {url}")
+
+    monkeypatch.setattr(server.cdp.websockets, "connect", failed_handshake)
+    result = asyncio.run(_fn(server.ping)())
+    assert result["connected"] is False
+    assert result["cdp_url"] == "configured browser WebSocket"
+    assert "WebSocket connection failed" in result["error"]
+    assert "private-path" not in str(result)
+    assert "fixture" not in str(result)
+
+
 def test_ping_disconnected(monkeypatch):
     _stub(monkeypatch, targets=None)
     out = asyncio.run(_fn(server.ping)())
@@ -471,6 +498,15 @@ def test_main_without_tunnel_just_runs(monkeypatch):
     server.main()
     assert events == ["run"]
     assert server.CDP_URL == "http://localhost:9222"
+
+
+def test_main_refuses_websocket_endpoint_with_ssh_tunnel(monkeypatch):
+    monkeypatch.setattr(server, "SSH_PROXY_TO", "user@remote")
+    monkeypatch.setattr(server, "CDP_URL", "wss://browser.example.test/browser?token=fixture")
+
+    with pytest.raises(SystemExit, match="set CDP_URL to an HTTP origin") as error:
+        server.main()
+    assert "fixture" not in str(error.value)
 
 
 def test_main_with_tunnel_forwards_and_repoints(monkeypatch):

@@ -2,8 +2,8 @@
 
 One job: talk to a running Chrome's remote-debugging endpoint. Every CDP
 command — browser-level ones and those run in a tab's session — goes over one
-persistent browser websocket; the only HTTP request is ``/json/version``, to
-learn that socket's address. No MCP awareness lives here, which keeps it
+persistent browser websocket. An HTTP endpoint uses ``/json/version`` to learn
+the socket's address. No MCP awareness lives here, which keeps it
 independently testable.
 """
 
@@ -106,14 +106,30 @@ def call_scope():
         _scope.reset(token)
 
 
+def is_websocket_url(url: str) -> bool:
+    """Recognize a configured WebSocket address without parsing credentials."""
+    return url.lower().startswith(("ws:", "wss:"))
+
+
+async def connect_configured_websocket(url: str):
+    """Keep a credential-bearing endpoint out of transport diagnostics."""
+    try:
+        return await Browser._default_connect(url)
+    except Exception as exc:
+        raise ConnectionError(
+            f"configured browser WebSocket connection failed ({type(exc).__name__})"
+        ) from None
+
+
 async def browser_ws_url(cdp_url: str) -> str:
     """Return the browser-level websocket url for the Chrome at ``cdp_url``.
 
-    Taken from ``GET {cdp_url}/json/version``, with its host and port replaced
-    by ``cdp_url``'s. Defensive: whatever address Chrome reports, the socket
-    always goes through ``cdp_url``'s host:port (Chrome only accepts a
-    ``localhost``/``127.0.0.1`` Host header).
+    A complete WebSocket URL is returned unchanged. For an HTTP origin,
+    use ``/json/version`` and keep the configured host and port instead of
+    following the authority reported by Chrome.
     """
+    if is_websocket_url(cdp_url):
+        return cdp_url
     async with httpx.AsyncClient() as client:
         resp = await client.get(f"{cdp_url}/json/version", timeout=10.0)
         resp.raise_for_status()
