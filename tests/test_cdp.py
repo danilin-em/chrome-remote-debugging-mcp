@@ -389,6 +389,37 @@ def test_close_before_connect_is_a_noop():
     asyncio.run(cdp.Browser(_provider("ws://x")).close())
 
 
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
+def test_browser_ws_url_returns_direct_address_unchanged(monkeypatch, scheme):
+    def no_discovery():
+        raise AssertionError("direct websocket must not use HTTP discovery")
+
+    monkeypatch.setattr(cdp.httpx, "AsyncClient", no_discovery)
+    endpoint = f"{scheme}://browser.example.test/custom/browser?token=test%2Btoken"
+    assert asyncio.run(cdp.browser_ws_url(endpoint)) == endpoint
+
+
+def test_configured_websocket_uses_existing_connect_options(monkeypatch):
+    socket = FakeBrowserWS()
+    connects = _patch_connect(monkeypatch, socket)
+    endpoint = "wss://browser.example.test/custom/browser?token=fixture"
+
+    assert asyncio.run(cdp.connect_configured_websocket(endpoint)) is socket
+    assert connects == [(endpoint, {"max_size": None, "open_timeout": cdp.CONNECT_TIMEOUT})]
+
+
+def test_configured_websocket_hides_address_on_connect_error(monkeypatch):
+    endpoint = "wss://browser.example.test/fixture-secret?token=fixture-token"
+    _patch_connect(monkeypatch, ValueError(f"invalid address: {endpoint}"))
+
+    with pytest.raises(ConnectionError, match="configured browser WebSocket connection failed") as error:
+        asyncio.run(cdp.connect_configured_websocket(endpoint))
+    assert "ValueError" in str(error.value)
+    assert "fixture-secret" not in str(error.value)
+    assert "fixture-token" not in str(error.value)
+    assert error.value.__suppress_context__ is True
+
+
 def test_browser_ws_url_rewrites_host_and_port(monkeypatch):
     seen = {}
 

@@ -6,7 +6,8 @@ It connects to Chrome's remote-debugging endpoint and exposes browser control as
 ## Requirements
 
 - Python ≥ 3.10
-- A Chrome/Chromium started with remote debugging:
+- A running Chrome/Chromium with a debugging endpoint. See [Connect to a hosted Chrome profile](#connect-to-a-hosted-chrome-profile) if you already have a
+  WebSocket URL. To start a local browser, run the command below.
 
   ```bash
   google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.config/chrome-remote-debugging-mcp"
@@ -175,11 +176,36 @@ For a page whose content arrives after load — most single-page applications �
 
 | Env var   | Default                   | Meaning                        |
 |-----------|---------------------------|--------------------------------|
-| `CDP_URL` | `http://localhost:9222`   | Chrome remote-debugging origin |
+| `CDP_URL` | `http://localhost:9222`   | Chrome remote-debugging HTTP origin or complete browser-level WebSocket URL |
 | `CHROME_LAUNCH` | unset (off)       | `1`/`true`/`yes`/`on` → start a local Chrome on first use instead of connecting to `CDP_URL`. Cannot be combined with `CDP_URL` or `SSH_PROXY_TO`. |
 | `CHROME_AUTOCONNECT` | unset (off) | `1`/`true`/`yes`/`on` → attach to your own running Chrome (see [Attach to your own Chrome](#attach-to-your-own-chrome-autoconnect)). Cannot be combined with `CDP_URL` or `CHROME_LAUNCH`; works with `SSH_PROXY_TO` (and honours `SSH_PROXY_PORT`). |
 | `CHROME_USER_DATA_DIR` | `~/.config/google-chrome` | Chrome profile directory holding `DevToolsActivePort`. Only used with `CHROME_AUTOCONNECT` (on the remote host when `SSH_PROXY_TO` is set). |
 | `MCP_DEBUG_LOG` | unset (off)         | Log every tool call — arguments, result, duration — to a file. `1`/`true`/`yes`/`on` → `/tmp/chrome-remote-debugging-mcp.log`; any other value is the log file path; `0`/`false`/`no`/`off` or empty → off. Read once at startup. |
+
+## Connect to a hosted Chrome profile
+
+When you already have a running Chrome that supplies a browser-level WebSocket URL, pass
+that complete URL as `CDP_URL` in the MCP configuration. For example:
+
+```json
+{
+  "mcpServers": {
+    "chrome-remote-debugging": {
+      "command": "uvx",
+      "args": ["chrome-remote-debugging-mcp"],
+      "env": { "CDP_URL": "wss://browser.example.com/devtools/browser/EXAMPLE?token=YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+Copy the full browser-level URL, including its path and query string. Use `ping` to
+check connectivity and `list_tabs` to find a tab that was already open. A direct
+WebSocket connection uses the running browser. Start, pause, or resume that browser
+where it is hosted.
+
+Keep the live endpoint in private configuration. Direct WebSocket URLs are hidden from
+`ping` and connection errors. Use an HTTP origin for `CDP_URL` if you use `SSH_PROXY_TO`.
 
 ## Auto-launch Chrome (optional)
 
