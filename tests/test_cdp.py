@@ -92,6 +92,7 @@ def _patch_connect(monkeypatch, *outcomes):
         return outcome
 
     monkeypatch.setattr(cdp.websockets, "connect", fake_connect)
+    monkeypatch.setattr(cdp, "_DirectWebSocketConnect", fake_connect)
     return connects
 
 
@@ -499,6 +500,34 @@ def test_direct_disconnect_suppresses_transport_error_context(monkeypatch):
         assert error.value.__cause__ is None
         assert error.value.__suppress_context__ is True
         await browser.close()
+
+    asyncio.run(run())
+
+
+def test_configured_websocket_rejects_redirects(monkeypatch):
+    from websockets.asyncio.server import serve
+    from websockets.datastructures import Headers
+    from websockets.http11 import Response
+
+    # Disable proxy use for this entirely local fixture.
+    monkeypatch.setenv("no_proxy", "*")
+    paths = []
+
+    async def unused(_ws):
+        pass
+
+    async def run():
+        async def redirect(_conn, request):
+            paths.append(request.path)
+            return Response(302, "Found", Headers({"Location": "/redirected"}), b"")
+
+        async with serve(unused, "127.0.0.1", 0, process_request=redirect) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            endpoint = f"ws://127.0.0.1:{port}/private?token=fixture"
+            with pytest.raises(ConnectionError, match="WebSocket connection failed") as error:
+                await cdp.connect_configured_websocket(endpoint)
+            assert "fixture" not in str(error.value)
+            assert paths == ["/private?token=fixture"]
 
     asyncio.run(run())
 

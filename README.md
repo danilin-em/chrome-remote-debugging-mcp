@@ -207,7 +207,8 @@ where it is hosted.
 
 Keep the live endpoint in private configuration. Direct connections require `wss://` for
 non-loopback hosts by default. Use `CDP_ALLOW_INSECURE_WEBSOCKET=1` only when a trusted
-network requires plain `ws://`. WebSocket wire logs are disabled for direct connections
+network requires plain `ws://`. Direct connections do not follow handshake redirects;
+configure the final browser WebSocket URL. WebSocket wire logs are disabled for direct connections
 and their remote CDP error text is omitted from tool responses.
 
 After a disconnect, the next tool call reconnects using the configured URL. If its

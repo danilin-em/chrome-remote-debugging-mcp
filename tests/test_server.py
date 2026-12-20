@@ -87,7 +87,7 @@ def test_ping_does_not_return_websocket_handshake_secrets(monkeypatch):
         assert url == endpoint
         raise ValueError(f"invalid address: {url}")
 
-    monkeypatch.setattr(server.cdp.websockets, "connect", failed_handshake)
+    monkeypatch.setattr(server.cdp, "_DirectWebSocketConnect", failed_handshake)
     result = asyncio.run(_fn(server.ping)())
     assert result["connected"] is False
     assert result["cdp_url"] == "configured browser WebSocket"
@@ -103,7 +103,7 @@ def test_ping_rejects_unencrypted_remote_websocket_by_default(monkeypatch):
     async def unexpected_connect(*args, **kwargs):
         pytest.fail("the endpoint should be rejected before opening a socket")
 
-    monkeypatch.setattr(server.cdp.websockets, "connect", unexpected_connect)
+    monkeypatch.setattr(server.cdp, "_DirectWebSocketConnect", unexpected_connect)
     result = asyncio.run(_fn(server.ping)())
     assert result["connected"] is False
     assert result["cdp_url"] == "configured browser WebSocket"

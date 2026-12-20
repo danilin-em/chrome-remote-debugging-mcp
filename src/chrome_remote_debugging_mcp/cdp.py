@@ -148,11 +148,20 @@ def _validate_configured_websocket(url: str, *, allow_insecure: bool) -> str:
     return url
 
 
+class _DirectWebSocketConnect(websockets.connect):
+    """A complete configured endpoint must not redirect to another URL."""
+
+    def process_redirect(self, exc: Exception) -> Exception:
+        # Never follow a redirect that could bypass endpoint validation or
+        # expose credentials to a different origin.
+        return exc
+
+
 async def connect_configured_websocket(url: str, *, allow_insecure: bool = False):
     """Keep a credential-bearing endpoint out of transport diagnostics."""
     url = _validate_configured_websocket(url, allow_insecure=allow_insecure)
     try:
-        return await websockets.connect(
+        return await _DirectWebSocketConnect(
             url, max_size=None, open_timeout=CONNECT_TIMEOUT,
             logger=_configured_websocket_logger,
         )
