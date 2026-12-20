@@ -51,7 +51,8 @@ def _split_endpoint(url: str) -> tuple[str, int]:
 
 # When SSH_PROXY_TO is set, CDP_URL is the *remote-side* endpoint that gets
 # forwarded; main() rewrites CDP_URL to the local forwarded URL at startup.
-CDP_URL = os.environ.get("CDP_URL", "http://localhost:9222")
+CDP_URL = os.environ.get("CDP_URL", "http://localhost:9222").strip()
+CDP_ALLOW_INSECURE_WEBSOCKET = _env_flag("CDP_ALLOW_INSECURE_WEBSOCKET")
 SSH_PROXY_TO = os.environ.get("SSH_PROXY_TO") or None
 SSH_PROXY_PORT = _env_int("SSH_PROXY_PORT")
 # The live tunnel while main() is serving, else None.
@@ -130,8 +131,16 @@ def _browser() -> cdp.Browser:
                 connect_wait=ALLOW_WAIT, wait_message=_AUTOCONNECT.wait_message,
             )
         else:
-            connect = cdp.connect_configured_websocket if cdp.is_websocket_url(CDP_URL) else None
-            _BROWSER = cdp.Browser(lambda: cdp.browser_ws_url(CDP_URL), connect=connect)
+            direct = cdp.is_websocket_url(CDP_URL)
+            connect = None
+            if direct:
+                connect = functools.partial(
+                    cdp.connect_configured_websocket,
+                    allow_insecure=CDP_ALLOW_INSECURE_WEBSOCKET,
+                )
+            _BROWSER = cdp.Browser(
+                lambda: cdp.browser_ws_url(CDP_URL), connect=connect, hide_remote_errors=direct,
+            )
     return _BROWSER
 
 

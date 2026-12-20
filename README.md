@@ -177,6 +177,7 @@ For a page whose content arrives after load — most single-page applications �
 | Env var   | Default                   | Meaning                        |
 |-----------|---------------------------|--------------------------------|
 | `CDP_URL` | `http://localhost:9222`   | Chrome remote-debugging HTTP origin or complete browser-level WebSocket URL |
+| `CDP_ALLOW_INSECURE_WEBSOCKET` | unset (off) | Allow a direct plain `ws://` URL to a non-loopback host on a trusted network. Off by default. |
 | `CHROME_LAUNCH` | unset (off)       | `1`/`true`/`yes`/`on` → start a local Chrome on first use instead of connecting to `CDP_URL`. Cannot be combined with `CDP_URL` or `SSH_PROXY_TO`. |
 | `CHROME_AUTOCONNECT` | unset (off) | `1`/`true`/`yes`/`on` → attach to your own running Chrome (see [Attach to your own Chrome](#attach-to-your-own-chrome-autoconnect)). Cannot be combined with `CDP_URL` or `CHROME_LAUNCH`; works with `SSH_PROXY_TO` (and honours `SSH_PROXY_PORT`). |
 | `CHROME_USER_DATA_DIR` | `~/.config/google-chrome` | Chrome profile directory holding `DevToolsActivePort`. Only used with `CHROME_AUTOCONNECT` (on the remote host when `SSH_PROXY_TO` is set). |
@@ -204,8 +205,14 @@ check connectivity and `list_tabs` to find a tab that was already open. A direct
 WebSocket connection uses the running browser. Start, pause, or resume that browser
 where it is hosted.
 
-Keep the live endpoint in private configuration. Direct WebSocket URLs are hidden from
-`ping` and connection errors. Use an HTTP origin for `CDP_URL` if you use `SSH_PROXY_TO`.
+Keep the live endpoint in private configuration. Direct connections require `wss://` for
+non-loopback hosts by default. Use `CDP_ALLOW_INSECURE_WEBSOCKET=1` only when a trusted
+network requires plain `ws://`. WebSocket wire logs are disabled for direct connections
+and their remote CDP error text is omitted from tool responses.
+
+After a disconnect, the next tool call reconnects using the configured URL. If its
+access token has expired, replace the URL in your MCP configuration and restart the
+MCP server to load it. Use an HTTP origin for `CDP_URL` if you use `SSH_PROXY_TO`.
 
 ## Auto-launch Chrome (optional)
 

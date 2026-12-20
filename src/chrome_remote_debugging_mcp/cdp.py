@@ -14,7 +14,9 @@ import contextlib
 import contextvars
 import itertools
 import json
+import logging
 from collections.abc import Awaitable, Callable
+from ipaddress import ip_address
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -38,6 +40,11 @@ CONNECT_TIMEOUT = 10.0
 
 # CDP error code for a command sent to a session Chrome no longer has.
 SESSION_NOT_FOUND = -32001
+
+# WebSocket library diagnostics include handshake headers, paths and frames.
+# Keep them off for configured endpoints without changing other connections.
+_configured_websocket_logger = logging.Logger(__name__ + ".configured_websocket")
+_configured_websocket_logger.disabled = True
 
 
 class CDPError(Exception):
@@ -108,13 +115,47 @@ def call_scope():
 
 def is_websocket_url(url: str) -> bool:
     """Recognize a configured WebSocket address without parsing credentials."""
-    return url.lower().startswith(("ws:", "wss:"))
+    return url.strip().lower().startswith(("ws:", "wss:"))
 
 
-async def connect_configured_websocket(url: str):
-    """Keep a credential-bearing endpoint out of transport diagnostics."""
+def _is_loopback(hostname: str) -> bool:
+    if hostname == "localhost":
+        return True
     try:
-        return await Browser._default_connect(url)
+        return ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_configured_websocket(url: str, *, allow_insecure: bool) -> str:
+    url = url.strip()
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        port = parsed.port
+        if (parsed.scheme not in ("ws", "wss") or not hostname or port == 0
+                or "#" in url or any(ord(char) <= 32 or ord(char) == 127 for char in url)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("CDP_URL must be a valid browser WebSocket URL") from None
+
+    if parsed.scheme == "ws" and not allow_insecure and not _is_loopback(hostname):
+        raise ValueError(
+            "use wss:// for a non-loopback browser WebSocket, or explicitly set "
+            "CDP_ALLOW_INSECURE_WEBSOCKET=1 on a trusted network"
+        )
+    # Reconstructing the URL could change escaped paths or query strings.
+    return url
+
+
+async def connect_configured_websocket(url: str, *, allow_insecure: bool = False):
+    """Keep a credential-bearing endpoint out of transport diagnostics."""
+    url = _validate_configured_websocket(url, allow_insecure=allow_insecure)
+    try:
+        return await websockets.connect(
+            url, max_size=None, open_timeout=CONNECT_TIMEOUT,
+            logger=_configured_websocket_logger,
+        )
     except Exception as exc:
         raise ConnectionError(
             f"configured browser WebSocket connection failed ({type(exc).__name__})"
@@ -129,7 +170,7 @@ async def browser_ws_url(cdp_url: str) -> str:
     following the authority reported by Chrome.
     """
     if is_websocket_url(cdp_url):
-        return cdp_url
+        return cdp_url.strip()
     async with httpx.AsyncClient() as client:
         resp = await client.get(f"{cdp_url}/json/version", timeout=10.0)
         resp.raise_for_status()
@@ -163,11 +204,13 @@ class Browser:
     def __init__(self, ws_url: Callable[[], Awaitable[str]], *,
                  connect: Callable[[str], Awaitable] | None = None,
                  connect_wait: float | None = None,
-                 wait_message: str | None = None) -> None:
+                 wait_message: str | None = None,
+                 hide_remote_errors: bool = False) -> None:
         self._ws_url = ws_url
         self._connect_hook = connect or self._default_connect
         self._connect_wait = connect_wait
         self._wait_message = wait_message
+        self._hide_remote_errors = hide_remote_errors
         self._ws = None  # live socket, or None when not connected
         self._reader: asyncio.Task | None = None
         self._connecting: asyncio.Task | None = None
@@ -210,8 +253,9 @@ class Browser:
             try:
                 await ws.send(json.dumps(command))
             except websockets.ConnectionClosed as exc:
+                cause = None if self._hide_remote_errors else exc
                 raise CDPDisconnected(
-                    f"connection to Chrome closed before {method} was sent") from exc
+                    f"connection to Chrome closed before {method} was sent") from cause
             try:
                 message = await asyncio.wait_for(asyncio.shield(reply), limit)
             except asyncio.TimeoutError:
@@ -220,7 +264,11 @@ class Browser:
             self._pending.pop(command["id"], None)
         if "error" in message:
             error = message["error"]
-            text = error.get("message", str(error))
+            if self._hide_remote_errors:
+                # A remote error can echo credentials from any part of the URL.
+                text = "configured browser rejected the CDP command"
+            else:
+                text = error.get("message", str(error))
             if session_id is not None and error.get("code") == SESSION_NOT_FOUND:
                 # The tab closed between the attach and this command.
                 self._detach(session_id)

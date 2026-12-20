@@ -70,7 +70,7 @@ def test_ping_connected(monkeypatch):
 
 
 def test_ping_does_not_expose_configured_websocket(monkeypatch):
-    monkeypatch.setattr(server, "CDP_URL", "wss://browser.example.test/private-path?token=fixture")
+    monkeypatch.setattr(server, "CDP_URL", "  wss://browser.example.test/private-path?token=fixture  ")
     _stub(monkeypatch, targets=[], version={"product": "Chrome/158.0", "protocolVersion": "1.3"})
 
     result = asyncio.run(_fn(server.ping)())
@@ -94,6 +94,21 @@ def test_ping_does_not_return_websocket_handshake_secrets(monkeypatch):
     assert "WebSocket connection failed" in result["error"]
     assert "private-path" not in str(result)
     assert "fixture" not in str(result)
+
+
+def test_ping_rejects_unencrypted_remote_websocket_by_default(monkeypatch):
+    monkeypatch.setattr(server, "CDP_URL", "ws://browser.example.test/private-path")
+    monkeypatch.setattr(server, "CDP_ALLOW_INSECURE_WEBSOCKET", False)
+
+    async def unexpected_connect(*args, **kwargs):
+        pytest.fail("the endpoint should be rejected before opening a socket")
+
+    monkeypatch.setattr(server.cdp.websockets, "connect", unexpected_connect)
+    result = asyncio.run(_fn(server.ping)())
+    assert result["connected"] is False
+    assert result["cdp_url"] == "configured browser WebSocket"
+    assert "use wss://" in result["error"]
+    assert "private-path" not in str(result)
 
 
 def test_ping_disconnected(monkeypatch):
