@@ -2,8 +2,9 @@
 
 Run over stdio (the default transport) as a console script or via
 ``python -m chrome_remote_debugging_mcp``. The Chrome endpoint is read from the
-``CDP_URL`` environment variable (default ``http://localhost:9222``); with
-``CHROME_LAUNCH`` set, the server starts a local Chrome itself instead (see
+``CDP_URL`` environment variable (an HTTP origin or a complete WebSocket URL,
+defaulting to ``http://localhost:9222``). With ``CHROME_LAUNCH`` set, the server
+starts a local Chrome itself instead (see
 ``launcher.py``); with ``CHROME_AUTOCONNECT`` set, it attaches to the user's own
 Chrome through its ``DevToolsActivePort`` file (see ``autoconnect.py``).
 """
@@ -50,7 +51,8 @@ def _split_endpoint(url: str) -> tuple[str, int]:
 
 # When SSH_PROXY_TO is set, CDP_URL is the *remote-side* endpoint that gets
 # forwarded; main() rewrites CDP_URL to the local forwarded URL at startup.
-CDP_URL = os.environ.get("CDP_URL", "http://localhost:9222")
+CDP_URL = os.environ.get("CDP_URL", "http://localhost:9222").strip()
+CDP_ALLOW_INSECURE_WEBSOCKET = _env_flag("CDP_ALLOW_INSECURE_WEBSOCKET")
 SSH_PROXY_TO = os.environ.get("SSH_PROXY_TO") or None
 SSH_PROXY_PORT = _env_int("SSH_PROXY_PORT")
 # The live tunnel while main() is serving, else None.
@@ -80,8 +82,12 @@ class _TargetError(Exception):
 
 
 def _endpoint() -> str:
-    """Where Chrome is, for user-facing text: the autoConnect source or ``CDP_URL``."""
-    return _AUTOCONNECT.describe() if _AUTOCONNECT is not None else CDP_URL
+    """Describe the connection without exposing a configured WebSocket URL."""
+    if _AUTOCONNECT is not None:
+        return _AUTOCONNECT.describe()
+    if cdp.is_websocket_url(CDP_URL):
+        return "configured browser WebSocket"
+    return CDP_URL
 
 
 async def _ensure_tunnel() -> None:
@@ -125,7 +131,16 @@ def _browser() -> cdp.Browser:
                 connect_wait=ALLOW_WAIT, wait_message=_AUTOCONNECT.wait_message,
             )
         else:
-            _BROWSER = cdp.Browser(lambda: cdp.browser_ws_url(CDP_URL))
+            direct = cdp.is_websocket_url(CDP_URL)
+            connect = None
+            if direct:
+                connect = functools.partial(
+                    cdp.connect_configured_websocket,
+                    allow_insecure=CDP_ALLOW_INSECURE_WEBSOCKET,
+                )
+            _BROWSER = cdp.Browser(
+                lambda: cdp.browser_ws_url(CDP_URL), connect=connect, hide_remote_errors=direct,
+            )
     return _BROWSER
 
 
@@ -548,6 +563,8 @@ def main() -> None:
             "CHROME_LAUNCH cannot be combined with CDP_URL or SSH_PROXY_TO: "
             "either launch a local Chrome or connect to an existing one"
         )
+    if SSH_PROXY_TO and cdp.is_websocket_url(CDP_URL):
+        raise SystemExit("set CDP_URL to an HTTP origin when using SSH_PROXY_TO")
     tunnel: SshLocalForwardTunnel | None = None
     if SSH_PROXY_TO and not CHROME_AUTOCONNECT:
         host, port = _split_endpoint(CDP_URL)

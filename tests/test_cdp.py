@@ -4,6 +4,7 @@ import asyncio
 import gc
 import itertools
 import json
+import logging
 
 import httpx
 import pytest
@@ -387,6 +388,131 @@ def test_close_fails_pending_with_cdpdisconnected(monkeypatch):
 
 def test_close_before_connect_is_a_noop():
     asyncio.run(cdp.Browser(_provider("ws://x")).close())
+
+
+@pytest.mark.parametrize("scheme", ["ws", "wss"])
+def test_browser_ws_url_returns_direct_address_unchanged(monkeypatch, scheme):
+    def no_discovery():
+        raise AssertionError("direct websocket must not use HTTP discovery")
+
+    monkeypatch.setattr(cdp.httpx, "AsyncClient", no_discovery)
+    endpoint = f"{scheme}://browser.example.test/custom/browser?token=test%2Btoken"
+    assert asyncio.run(cdp.browser_ws_url("  " + endpoint + "\n")) == endpoint
+
+
+def test_configured_websocket_uses_existing_connect_options(monkeypatch):
+    socket = FakeBrowserWS()
+    connects = _patch_connect(monkeypatch, socket)
+    endpoint = "wss://browser.example.test/custom/browser?token=fixture"
+
+    assert asyncio.run(cdp.connect_configured_websocket(endpoint)) is socket
+    assert connects == [(endpoint, {
+        "max_size": None, "open_timeout": cdp.CONNECT_TIMEOUT,
+        "logger": cdp._configured_websocket_logger,
+    })]
+    assert not connects[0][1]["logger"].isEnabledFor(logging.DEBUG)
+    assert not connects[0][1]["logger"].isEnabledFor(logging.WARNING)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_configured_plain_websocket_allows_loopback(monkeypatch, host):
+    socket = FakeBrowserWS()
+    connects = _patch_connect(monkeypatch, socket)
+    endpoint = f"ws://{host}:9222/devtools/browser/local"
+    assert asyncio.run(cdp.connect_configured_websocket(endpoint)) is socket
+    assert connects[0][0] == endpoint
+
+
+@pytest.mark.parametrize("host", ["browser.example.test", "192.0.2.1"])
+def test_configured_plain_websocket_requires_remote_opt_in(monkeypatch, host):
+    socket = FakeBrowserWS()
+    connects = _patch_connect(monkeypatch, socket)
+    endpoint = f"ws://{host}/devtools/browser/fixture"
+    with pytest.raises(ValueError, match="use wss:// for a non-loopback"):
+        asyncio.run(cdp.connect_configured_websocket(endpoint))
+    assert connects == []
+    assert asyncio.run(cdp.connect_configured_websocket(endpoint, allow_insecure=True)) is socket
+    assert connects[0][0] == endpoint
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://browser.example.test/path",
+    "wss:///path",
+    "wss://[bad/path",
+    "wss://browser.example.test:invalid/path",
+    "wss://browser.example.test:0/path",
+    "wss://browser.example.test/path#fragment",
+    "wss://browser.example.test/some path",
+    "wss://browser.example.test/some\x7fpath",
+])
+def test_configured_websocket_rejects_invalid_address(monkeypatch, endpoint):
+    connects = _patch_connect(monkeypatch)
+    with pytest.raises(ValueError, match="CDP_URL must be a valid browser WebSocket URL") as error:
+        asyncio.run(cdp.connect_configured_websocket(endpoint))
+    assert endpoint not in str(error.value)
+    assert connects == []
+
+
+@pytest.mark.parametrize("code,session,expected", [
+    (-32601, None, cdp.CDPError),
+    (cdp.SESSION_NOT_FOUND, "S1", cdp.TargetDetached),
+])
+def test_direct_connection_omits_remote_error_details(monkeypatch, code, session, expected):
+    def error_response(frame):
+        return [{
+            "id": frame["id"],
+            "error": {"code": code, "message": "private fixture data"},
+        }]
+
+    socket = FakeBrowserWS(error_response)
+    _patch_connect(monkeypatch, socket)
+    browser = cdp.Browser(
+        _provider("wss://browser.example.test/path"),
+        connect=cdp.connect_configured_websocket, hide_remote_errors=True,
+    )
+
+    async def run():
+        with pytest.raises(expected, match="configured browser rejected") as error:
+            await browser.call("Browser.getVersion", session_id=session)
+        assert "private fixture data" not in str(error.value)
+        await browser.close()
+
+    asyncio.run(run())
+
+
+def test_direct_disconnect_suppresses_transport_error_context(monkeypatch):
+    socket = FakeBrowserWS()
+
+    async def send(_data):
+        raise websockets.ConnectionClosedError(None, None)
+
+    socket.send = send
+    _patch_connect(monkeypatch, socket)
+    browser = cdp.Browser(
+        _provider("wss://browser.example.test/path"),
+        connect=cdp.connect_configured_websocket, hide_remote_errors=True,
+    )
+
+    async def run():
+        with pytest.raises(cdp.CDPDisconnected) as error:
+            await browser.call("Browser.getVersion")
+        assert error.value.__cause__ is None
+        assert error.value.__suppress_context__ is True
+        await browser.close()
+
+    asyncio.run(run())
+
+
+def test_configured_websocket_hides_address_on_connect_error(monkeypatch):
+    endpoint = "wss://browser.example.test/fixture-secret?token=fixture-token"
+    _patch_connect(monkeypatch, ValueError(f"invalid address: {endpoint}"))
+
+    with pytest.raises(ConnectionError, match="configured browser WebSocket connection failed") as error:
+        asyncio.run(cdp.connect_configured_websocket(endpoint))
+    assert "ValueError" in str(error.value)
+    assert "fixture-secret" not in str(error.value)
+    assert "fixture-token" not in str(error.value)
+    assert error.value.__suppress_context__ is True
 
 
 def test_browser_ws_url_rewrites_host_and_port(monkeypatch):
